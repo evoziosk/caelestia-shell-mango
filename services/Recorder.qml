@@ -56,6 +56,7 @@ Singleton {
         if (startArgs.includes("-r")) {
             selecting = true;
             slurpProc.completed = false;
+            slurpProc.error = "";
             slurpProc.running = true;
         } else startRecording();
     }
@@ -89,10 +90,16 @@ Singleton {
 
     Process {
         id: slurpProc
-        command: ["slurp", "-f", "%wx%h+%x+%y"]
+        // slurp reads stdin when it is not a TTY to load choice boxes, and it
+        // does so before connecting to the compositor. Quickshell leaves the
+        // child's stdin inherited, so a launcher pipe that never reaches EOF
+        // makes slurp hang with no selection overlay. Force /dev/null.
+        command: ["/bin/sh", "-c", "exec slurp -f '%wx%h+%x+%y' < /dev/null"]
         property string geometry
+        property string error
         property bool completed: true
         stdout: StdioCollector { onStreamFinished: slurpProc.geometry = text.trim() }
+        stderr: StdioCollector { onStreamFinished: slurpProc.error = text.trim() }
         onRunningChanged: {
             // FailedToStart emits runningChanged without exited in Quickshell.
             if (!running && !completed) {
@@ -106,10 +113,18 @@ Singleton {
         onExited: code => {
             completed = true;
             const accepted = root.selecting && code === 0 && geometry.length > 0;
+            // Through the shell wrapper a missing/broken slurp exits 126/127;
+            // a cancelled selection exits 1 and must stay silent.
+            const failedToLaunch = root.selecting && (code === 126 || code === 127);
+            const message = error;
             root.selecting = false;
             if (accepted) root.startRecording(geometry);
-            else root.starting = false;
+            else {
+                root.starting = false;
+                if (failedToLaunch) Toaster.toast("Recording", message || "Could not start region selection. Check that slurp is installed.", "videocam_off");
+            }
             geometry = "";
+            error = "";
         }
     }
 

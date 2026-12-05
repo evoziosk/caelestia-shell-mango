@@ -27,8 +27,14 @@ path.write_text(json.dumps(state))
 print(json.dumps(state))
 '''
 PICKER = '''#!/usr/bin/python3
-import os, signal, time
+import os, signal, sys, time
 from pathlib import Path
+# Real slurp loads choice boxes from stdin whenever it is not a TTY, before
+# it connects to the compositor. Blocking here means the overlay never shows,
+# so with a pipe held open by the test runner an unredirected stdin hangs.
+if not os.isatty(sys.stdin.fileno()):
+    for line in sys.stdin:
+        pass
 path = Path(os.environ['RECORDER_CHECK_ROOT']) / 'selections'
 count = int(path.read_text()) + 1 if path.exists() else 1
 path.write_text(str(count))
@@ -36,6 +42,7 @@ if count == 2:
     signal.signal(signal.SIGTERM, lambda *args: None)
     time.sleep(0.4)
 elif count == 3:
+    print('selection cancelled', file=sys.stderr)
     raise SystemExit(1)
 else:
     time.sleep(0.08)
@@ -71,13 +78,20 @@ def check(scenario):
             'RECORDER_CHECK_SCENARIO': scenario,
             'PYTHONDONTWRITEBYTECODE': '1',
         }
+        # Hold the write end of Quickshell's stdin open while it runs. Without
+        # the /dev/null redirect in Recorder.qml, slurp inherits this pipe and
+        # blocks reading it forever instead of showing the selection overlay.
+        stdin_read, stdin_write = os.pipe()
         try:
             result = subprocess.run([shutil.which('qs'), '-p', folder, '--no-color'], env=environment,
-                                    text=True, capture_output=True, timeout=15)
+                                    stdin=stdin_read, text=True, capture_output=True, timeout=15)
         except subprocess.TimeoutExpired as error:
             log = directory / 'commands.jsonl'
             raise AssertionError((error.stdout or b'').decode() + (error.stderr or b'').decode()
                                  + (log.read_text() if log.exists() else '')) from error
+        finally:
+            os.close(stdin_read)
+            os.close(stdin_write)
         output = result.stdout + result.stderr
         assert result.returncode == 0 and f'RECORDER_SERVICE_PASS {scenario}' in output, output
         assert 'Error:' not in output, output

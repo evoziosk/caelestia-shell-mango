@@ -100,6 +100,10 @@ ShellRoot {
                 root.next();
                 break;
             case 11:
+                // A status poll may still be running, in which case the start
+                // is queued rather than in flight. Wait for the helper to pick
+                // it up so the stop below exercises an in-flight start.
+                if (Recorder.queue.some(args => args[0] === "start")) return;
                 Recorder.stop(); // Stop while the start helper is still in flight.
                 root.next();
                 break;
